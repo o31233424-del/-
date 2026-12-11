@@ -3252,17 +3252,11 @@ function ostrovokRateName(r) {
     );
 }
 function ostrovokRateHasBreakfast(r) {
-    const nested = Array.isArray(r.rooms) ? r.rooms[0] : null;
-    const src = nested || r;
-    const mealParts = []
-        .concat(Array.isArray(r.meal) ? r.meal : (r.meal ? [r.meal] : []))
-        .concat(Array.isArray(src.meal) ? src.meal : [])
-        .concat((r.meal_data?.meals || src.meal_data?.meals || []).map(m => m.value || m));
-    const meal = mealParts.join(' ').toLowerCase();
-    if (/nomeal|room.?only|без завтрак/.test(meal)) return false;
-    return /breakfast|завтрак/.test(meal)
-        || (r.meal_data?.meals || src.meal_data?.meals || []).some(m => m.has_breakfast)
-        || (r.features || []).some(f => /breakfast/i.test(f.code || f));
+    const src = Array.isArray(r.rooms) ? r.rooms[0] || r : r;
+    const meal = [r.meal, src.meal, r.meal_data?.value, src.meal_data?.value, ...(r.meal_data?.meals || src.meal_data?.meals || []).map(m => m.value || m)].filter(Boolean).join(' ').toLowerCase();
+    if (/nomeal|no.?meal|room.?only|без питания|без завтрак/.test(meal)) return false;
+    if (/breakfast|завтрак|half.?board|full.?board|all.?inclusive|пансион|обед|ужин/.test(meal)) return true;
+    return null;
 }
 function parseOstrovokHpRates(data, occupancy, nights = 7) {
     return collectOstrovokRateNodes(data).map(r => {
@@ -3275,7 +3269,7 @@ function parseOstrovokHpRates(data, occupancy, nights = 7) {
         });
         if (!price) price = parseMoney(r.amount) / nights;
         return { name, price, breakfast: ostrovokRateHasBreakfast(r), occupancy: occupancy || 0 };
-    }).filter(r => r.name && r.price);
+    }).filter(r => r.name && r.price && r.breakfast !== null);
 }
 async function fetchOstrovokHpRates(hit, arrival, departure, adults = 2) {
     if (!hit?.otahotel_id) return [];
@@ -3301,7 +3295,7 @@ function preferredRateOccupancy(name) {
     return /одномест|single|1[\s-]*мест/i.test(name || '') ? 1 : 2;
 }
 function pickRatePrice(rates, breakfast) {
-    const filtered = (rates || []).filter(r => !!r.breakfast === !!breakfast && r.price);
+    const filtered = (rates || []).filter(r => r.breakfast === breakfast && r.occupancy === 2 && r.price);
     if (!filtered.length) return null;
     const want = preferredRateOccupancy(filtered[0].name);
     const pref = filtered.filter(r => (r.occupancy || want) === want);
@@ -3318,7 +3312,7 @@ function attachOstrovokRates(facts, wdRates, weRates) {
     const fold = (rates) => {
         const map = {};
         rates.forEach(r => {
-            const key = mapRateNameToFsa(r.name);
+            const key = cleanRoomCategoryName(r.name) || r.name;
             if (!key) return;
             if (!map[key]) map[key] = [];
             map[key].push(r);
@@ -3366,18 +3360,6 @@ function attachOstrovokRates(facts, wdRates, weRates) {
     });
     if (pairs.length) {
         facts.breakfast = Math.round(pairs.reduce((a, b) => a + b, 0) / pairs.length);
-    } else {
-        const cheapestBf = facts.categories.map(c => c.weekdayBf).filter(x => x > 0).sort((a, b) => a - b)[0];
-        if (facts.minPrice && cheapestBf && cheapestBf > facts.minPrice) {
-            facts.breakfast = Math.round(cheapestBf - facts.minPrice);
-        }
-    }
-    if (facts.breakfast) {
-        facts.categories.forEach(c => {
-            if (!c.weekday && c.weekdayBf) c.weekday = Math.max(0, Math.round(c.weekdayBf - facts.breakfast));
-            if (!c.weekend && c.weekendBf) c.weekend = Math.max(0, Math.round(c.weekendBf - facts.breakfast));
-            if (!c.weekend && c.weekday) c.weekend = c.weekday;
-        });
     }
     const wdRoom = (wdRates || []).filter(r => r.price && !r.breakfast).sort((a, b) => a.price - b.price)[0];
     const weRoom = (weRates || []).filter(r => r.price && !r.breakfast).sort((a, b) => a.price - b.price)[0];
@@ -3600,17 +3582,9 @@ function isRoomOnlyPlanName(name) {
     return /без завтрак|room only|\bro\b|только проживан|без питания/i.test(name || '');
 }
 function pickTravelLineStayPrice(stay) {
-    const rt = (stay && stay.room_types) ? stay.room_types[0] : null;
-    const placements = (rt && rt.placements) || [];
-    const adults = placements.filter(p => /adult/i.test(p.kind || ''));
-    const roomPl = adults.slice().sort((a, b) => Number(b.capacity || 0) - Number(a.capacity || 0))[0]
-        || placements[0]
-        || {};
-    const n = Number(roomPl.price_after_tax || roomPl.price_before_tax || 0);
-    if (n >= 400 && n <= 500000) return Math.round(n);
-    const total = (stay && stay.total) || {};
+    const total = stay?.total || {};
     const t = Number(total.price_after_tax || total.price_before_tax || 0);
-    return t >= 400 && t <= 500000 ? Math.round(t) : 0;
+    return t > 0 && Number.isFinite(t) ? t : 0;
 }
 function flattenTravelLineProvider(profile) {
     const bf = profile && profile['booking-form'];
@@ -3706,7 +3680,8 @@ function applyTravelLineStays(slots, payload, ratePlans, field, fillOnly, adults
         if (!slots[code]) slots[code] = { roomTypeId: code, name: '', weekday: null, weekend: null, weekdayBf: null, weekendBf: null, monthPrices: {} };
         const slot = slots[code];
         if (!slot.monthPrices) slot.monthPrices = {};
-        const asBf = isBreakfastPlanName(planName) || (!isRoomOnlyPlanName(planName) && anyBf);
+        if (!isRoomOnlyPlanName(planName) && !isBreakfastPlanName(planName)) return;
+        const asBf = !isRoomOnlyPlanName(planName) && isBreakfastPlanName(planName);
         writeTravelLinePrice(slot, field, price, fillOnly, asBf && !isRoomOnlyPlanName(planName));
         if (monthKey) {
             if (!slot.monthPrices[monthKey]) slot.monthPrices[monthKey] = { weekday: null, weekend: null, weekdayBf: null, weekendBf: null };
@@ -3747,7 +3722,7 @@ function attachOfficialBookingPrices(facts, pricedCats) {
         cat.priceSource = 'сайт отеля';
         if (!cat.name && pc.name) cat.name = pc.name;
     });
-    fillMissingOfficialPrices(facts);
+
     const priced = facts.categories.filter(c => c.weekday || c.weekdayBf);
     if (priced.length) facts.minPrice = Math.min(...priced.map(c => c.weekday || c.weekdayBf));
     return facts;
@@ -3883,7 +3858,7 @@ async function lookupTravelLineRates(html) {
             applyTravelLineStays(slots, wePack, ratePlans, 'weekend', true, 2, key);
         }));
     }
-    fillTravelLineGaps(slots);
+
     fillTravelLineMonthGrid(slots);
     const categories = Object.values(slots).filter(c => c.name);
     categories.forEach(c => {
@@ -4037,7 +4012,7 @@ async function lookupOfficialSite(hotel) {
     }
     if (facts) {
         attachRackRatesFromHtml(facts, allHtml);
-        fillMissingOfficialPrices(facts);
+
         facts.site = origin;
         facts.pageUrl = origin + '/rooms';
         facts.source = 'сайт отеля';
@@ -4742,7 +4717,7 @@ function factsToBundle(hotel, facts) {
             fsaLink: facts.fsaLink || ''
         };
     }
-    fillMissingOfficialPrices({ categories: cats });
+
     const minPrice = facts.weekdayPrice || facts.minPrice || null;
     const categories = {};
     cats.forEach(cat => {
@@ -4813,7 +4788,7 @@ function loadLiveBundle(hotel) {
         if (parsed.empty || !parsed.categories || !Object.keys(parsed.categories).length) return null;
         if (looksLikeFakeCategories(parsed.categories)) return null;
         if (!bundleHasPublishedRates(parsed)) return null;
-        if (parsed.rateVersion !== 8) return null;
+        if (parsed.rateVersion !== 9) return null;
         if (Date.now() - (parsed.savedAt || 0) > 24 * 3600 * 1000) return null;
         return parsed;
     } catch { return null; }
@@ -4821,7 +4796,7 @@ function loadLiveBundle(hotel) {
 function saveLiveBundle(hotel, bundle) {
     try {
         if (!bundle || bundle.empty || looksLikeFakeCategories(bundle.categories) || !bundleHasPublishedRates(bundle)) return;
-        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 8, savedAt: Date.now() }));
+        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 9, savedAt: Date.now() }));
         savePriceBundle(hotel, bundle);
     } catch {}
 }
@@ -6299,7 +6274,7 @@ function showPriceTableForHotel(hotel, opts = {}) {
             <tr><td>ADR за год</td><td>${formatAdrNumber(hotelAdrYear, !hotelAdrYear)}</td></tr>
             <tr class="adr-kpi-net"><td>ADR без НДС, без завтрака, с кор-кой от стойки</td><td>${formatAdrNumber(hotelAdrNet, !hotelAdrNet)}</td></tr>
         </table>`;
-        html += `<h3>Проживание: 7 ночей, 2 взрослых</h3><table class="compact-price-table"><thead><tr><th>Категория</th><th>Средняя за ночь без питания</th><th>7 ночей без питания</th><th>Питание за 7 ночей (оценка)</th></tr></thead><tbody>${summary.rows.map(r => `<tr><td>${escapeHtml(r.name)}</td><td>${formatPriceCell(r.avgWithout, r.noWithout)}</td><td>${formatPriceCell(r.avgWithout * 7, r.noWithout)}</td><td>${formatPriceCell(breakfastSurcharge * 7, !breakfastSurcharge)}</td></tr>`).join('')}</tbody></table>`;
+        html += `<h3>Проживание: 7 ночей, 2 взрослых</h3><table class="compact-price-table"><thead><tr><th>Категория</th><th>Средняя за ночь без питания</th><th>7 ночей без питания</th><th>Питание за 7 ночей (оценка)</th></tr></thead><tbody>${summary.rows.map(r => `<tr><td>${escapeHtml(r.name)}</td><td>${formatPriceCell(r.avgWithout, r.noWithout)}</td><td>${formatPriceCell(r.avgWithout * 7, r.noWithout)}</td><td>${formatPriceCell((r.avgWith - r.avgWithout) * 7, r.noWithout || r.noWith || !(r.avgWith > r.avgWithout))}</td></tr>`).join('')}</tbody></table>`;
         html += `<div class="analog-meta">Только опубликованные данные. Источник: ${escapeHtml(bundle.source || 'открытые данные')}. Категории и число номеров — из карточки объекта. Если цена категории не опубликована, в ячейке «—».${bundle.roomTypes?.length ? ' Типы номеров: ' + escapeHtml(bundle.roomTypes.join('; ')) + '.' : ''} Календарь дней: ${year} г. (${yearDays} дн.).</div>`;
         html += `<div class="breakfast-edit">
             <label for="breakfastSurchargeInput">Стоимость завтрака, ₽/номер:</label>
