@@ -1294,15 +1294,13 @@
             <strong>📌 Источники:</strong> Среднерыночные данные и отчётность клиента.
         </div></details><details style="margin-bottom:16px"><summary class="ref-status" style="cursor:pointer">📊 Турпоток</summary>
 <div style="padding:12px;min-width:0">
-<p>Источник: Turpotok_2kv-2026.xlsx. Автоматическая загрузка из репозитория; ручная загрузка доступна как резервный вариант.</p>
-<input type="file" id="tourWorkbook" accept=".xlsx">
 <label for="tourSheet">Период и показатель:</label> <select id="tourSheet"></select>
 <div id="tourStatus" role="status"></div><div id="tourTable" style="overflow:auto;max-height:70vh;max-width:100%"></div>
 </div></details>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
 (function(){
-const input=document.getElementById('tourWorkbook'), sel=document.getElementById('tourSheet'), out=document.getElementById('tourTable'), status=document.getElementById('tourStatus');
+const sel=document.getElementById('tourSheet'), out=document.getElementById('tourTable'), status=document.getElementById('tourStatus');
 let sheets=[];
 function render(){
 out.replaceChildren(); const sh=sheets[Number(sel.value)]; if(!sh)return;
@@ -1320,7 +1318,6 @@ for(let i=0;i<cols;i++){const td=tr.insertCell();const v=row[i];td.textContent=t
 }
 function load(data){sheets=data;sel.replaceChildren();sheets.forEach((s,i)=>{const o=document.createElement('option');o.value=i;o.textContent=s.name+' — '+s.rows[1][0]+' '+s.rows[2][0];sel.append(o)});status.textContent='Загружено листов: '+sheets.length;render()}
 sel.addEventListener('change',render);
-input.addEventListener('change',async()=>{try{if(!window.XLSX)throw Error('Модуль Excel недоступен');const wb=XLSX.read(await input.files[0].arrayBuffer(),{type:'array'});const data=wb.SheetNames.filter(n=>n!=='Содержание').map(name=>({name,rows:XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:null,raw:true})}));load(data);try{localStorage.setItem('tourWorkbookV1',JSON.stringify(data))}catch(e){status.textContent+='; сохранение в браузере недоступно'}}catch(e){status.textContent='Ошибка: '+e.message}});
 async function loadBundledWorkbook(){
 try{
 const response=await fetch('./Turpotok_2kv-2026.xlsx');
