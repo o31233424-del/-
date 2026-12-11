@@ -3255,7 +3255,8 @@ function ostrovokRateHasBreakfast(r) {
     const src = Array.isArray(r.rooms) ? r.rooms[0] || r : r;
     const meal = [r.meal, src.meal, r.meal_data?.value, src.meal_data?.value, ...(r.meal_data?.meals || src.meal_data?.meals || []).map(m => m.value || m)].filter(Boolean).join(' ').toLowerCase();
     if (/nomeal|no.?meal|room.?only|без питания|без завтрак/.test(meal)) return false;
-    if (/breakfast|завтрак|half.?board|full.?board|all.?inclusive|пансион|обед|ужин/.test(meal)) return true;
+    if (/half.?board|full.?board|all.?inclusive|пансион|обед|ужин/.test(meal)) return null;
+    if (/breakfast|завтрак/.test(meal)) return true;
     return null;
 }
 function parseOstrovokHpRates(data, occupancy, nights = 7) {
@@ -3497,6 +3498,7 @@ async function lookupOstrovok(hotel) {
         fetchTextCors(pageUrl + '?dates=' + ostrovokDate(wd) + '-' + ostrovokDate(addDays(wd, 7)) + '&guests=2', 20000).catch(() => null)
     ]);
     const facts = parseOstrovokFacts(page) || parseOstrovokFacts(datedPage) || { totalRooms: null, categories: [], minPrice: null, breakfast: null, source: 'Ostrovok.ru', roomTypes: [] };
+    clearUnverifiedPrices(facts);
     facts.pageUrl = pageUrl;
     facts.source = facts.source || 'Ostrovok.ru';
     let wdAll = wdRates || [];
@@ -3682,6 +3684,8 @@ function applyTravelLineStays(slots, payload, ratePlans, field, fillOnly, adults
         if (!slot.monthPrices) slot.monthPrices = {};
         if (!isRoomOnlyPlanName(planName) && !isBreakfastPlanName(planName)) return;
         const asBf = !isRoomOnlyPlanName(planName) && isBreakfastPlanName(planName);
+        // Only breakfast-only tariffs enter the legacy breakfast field.
+        if (asBf && /полупансион|пансион|half.?board|full.?board|all.?inclusive|всё включено|все включено|\bhb\b|\bfb\b|\bai\b/i.test(planName)) return;
         writeTravelLinePrice(slot, field, price, fillOnly, asBf && !isRoomOnlyPlanName(planName));
         if (monthKey) {
             if (!slot.monthPrices[monthKey]) slot.monthPrices[monthKey] = { weekday: null, weekend: null, weekdayBf: null, weekendBf: null };
@@ -3892,7 +3896,7 @@ async function lookupBnovoRates(html) {
         const d2 = isoDate(addDays(d, 7));
         return fetchTextCors(`https://reservationsteps.ru/rooms/index/${id}?arrival=${d1}&departure=${d2}&adults=2`, 15000);
     };
-    const parsePage = (html) => parseRatesFromUnknownJson(parseJsonLoose(html), 'сайт отеля') || parseGenericHotelPage(html, 'сайт отеля');
+    const parsePage = (html) => clearUnverifiedPrices(parseRatesFromUnknownJson(parseJsonLoose(html), 'сайт отеля') || parseGenericHotelPage(html, 'сайт отеля'));
     const wd = nextDow(2);
     const we = nextDow(6);
     const pages = await Promise.all([loadPage(wd), loadPage(we)]);
@@ -4004,6 +4008,8 @@ async function lookupOfficialSite(hotel) {
             facts = mergeFacts(facts, parseOfficialSiteRooms(bookingHtml, 'сайт отеля', origin));
         }
     }
+    // Undated rack rates are metadata, not confirmed double occupancy quotes.
+    if (facts) clearUnverifiedPrices(facts);
     const booked = await lookupOfficialBookingEngine(allHtml, origin).catch(() => null);
     if (booked) {
         if (!facts) facts = { totalRooms: null, categories: [], minPrice: null, breakfast: null, source: 'сайт отеля', site: origin };
@@ -4011,7 +4017,7 @@ async function lookupOfficialSite(hotel) {
         if (booked.breakfast) facts.breakfast = facts.breakfast || booked.breakfast;
     }
     if (facts) {
-        attachRackRatesFromHtml(facts, allHtml);
+        // Do not import undated advertised prices.
 
         facts.site = origin;
         facts.pageUrl = origin + '/rooms';
@@ -4636,13 +4642,22 @@ async function lookupOsmContacts(hotel) {
         return facts;
     } catch { return null; }
 }
+function clearUnverifiedPrices(facts) {
+    if (!facts) return facts;
+    for (const c of facts.categories || []) {
+        for (const k of ['price','weekday','weekend','weekdayBf','weekendBf','monthPrices']) delete c[k];
+        c.fromGroup = true;
+    }
+    for (const k of ['minPrice','weekdayPrice','weekendPrice','breakfast']) delete facts[k];
+    return facts;
+}
 async function fetchLiveHotelFacts(hotel) {
     const siteFacts = await settleWithTimeout(lookupOfficialSite(hotel).catch(() => null), 32000, null);
     let facts = siteFacts;
     const complete = f => !!(f?.categories?.length && f.categories.every(c => c.weekday > 0 && c.weekend > 0) && f.totalRooms && f.phone && f.site);
     if (!complete(facts)) {
         const yandex = await settleWithTimeout(lookupYandexTravel(hotel).catch(() => null), 20000, null);
-        facts = mergeFacts(facts, yandex);
+        facts = mergeFacts(facts, clearUnverifiedPrices(yandex));
     }
     if (!complete(facts)) {
         const ota = await settleWithTimeout(lookupOstrovok(hotel).catch(() => null), 52000, null);
@@ -4653,7 +4668,7 @@ async function fetchLiveHotelFacts(hotel) {
     return facts;
 }
 function factsToBundle(hotel, facts) {
-    const breakfastSurcharge = facts.breakfast || 0;
+    const breakfastSurcharge = 0;
     let cats = (facts.categories || []).filter(c => c.name && ((c.rooms || 0) > 0 || c.weekday || c.price || c.weekdayBf || c.fromGroup));
     const seen = new Map();
     cats.forEach(c => {
@@ -4788,7 +4803,7 @@ function loadLiveBundle(hotel) {
         if (parsed.empty || !parsed.categories || !Object.keys(parsed.categories).length) return null;
         if (looksLikeFakeCategories(parsed.categories)) return null;
         if (!bundleHasPublishedRates(parsed)) return null;
-        if (parsed.rateVersion !== 9) return null;
+        if (parsed.rateVersion !== 10) return null;
         if (Date.now() - (parsed.savedAt || 0) > 24 * 3600 * 1000) return null;
         return parsed;
     } catch { return null; }
@@ -4796,7 +4811,7 @@ function loadLiveBundle(hotel) {
 function saveLiveBundle(hotel, bundle) {
     try {
         if (!bundle || bundle.empty || looksLikeFakeCategories(bundle.categories) || !bundleHasPublishedRates(bundle)) return;
-        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 9, savedAt: Date.now() }));
+        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 10, savedAt: Date.now() }));
         savePriceBundle(hotel, bundle);
     } catch {}
 }
@@ -6392,7 +6407,7 @@ function showPriceTableForHotel(hotel, opts = {}) {
             });
             let avg = n ? ((wd / n) * 5 + (we / n) * 2) / 7 : 0;
             if (!avg && item.bfWeekday > 0) {
-                avg = breakfastSurcharge ? Math.max(0, item.bfWeekday - breakfastSurcharge) : item.bfWeekday;
+                avg = 0;
             }
             const w = rooms > 0 ? rooms : (avg > 0 ? 1 : 0);
             if (avg > 0 && w > 0) {
