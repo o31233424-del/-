@@ -3195,9 +3195,9 @@ function mergeFacts(base, extra) {
         if (!base.totalRooms) base.totalRooms = extra.totalRooms;
         else if (/сайт отеля/i.test(extra.source || '') && extra.totalRooms >= 5) base.totalRooms = extra.totalRooms;
     }
-    if (extra.minPrice && (!base.minPrice || extra.minPrice < base.minPrice)) base.minPrice = extra.minPrice;
-    if (extra.weekdayPrice && (!base.weekdayPrice || extra.weekdayPrice < base.weekdayPrice)) base.weekdayPrice = extra.weekdayPrice;
-    if (extra.weekendPrice && (!base.weekendPrice || extra.weekendPrice < base.weekendPrice)) base.weekendPrice = extra.weekendPrice;
+    if (extra.minPrice && !base.minPrice) base.minPrice = extra.minPrice;
+    if (extra.weekdayPrice && !base.weekdayPrice) base.weekdayPrice = extra.weekdayPrice;
+    if (extra.weekendPrice && !base.weekendPrice) base.weekendPrice = extra.weekendPrice;
     if (!base.breakfast && extra.breakfast) base.breakfast = extra.breakfast;
     base.categories = mergeCategoryLists(base.categories, extra.categories);
     if (extra.roomTypes?.length) {
@@ -3540,41 +3540,13 @@ async function lookupOstrovok(hotel) {
     if (!facts.totalRooms && !facts.categories.length && !facts.minPrice) return null;
     return facts;
 }
-async function lookup101Hotels(hotel) {
-    const citySlug = translitSlug(hotel.city || '');
-    const nameSlug = translitSlug(hotel.name || '');
-    const q = `${hotel.name || ''} ${hotel.city || ''}`.trim();
-    const urls = [];
-    if (citySlug && nameSlug) {
-        const d1 = isoDate(nextDow(2));
-        const d2 = isoDate(new Date(nextDow(2).getTime() + 86400000));
-        urls.push(`https://101hotels.com/main/cities/${citySlug}/gostinitsa_${nameSlug}.html?from=${d1}&to=${d2}`);
-        urls.push(`https://101hotels.com/main/cities/${citySlug}/gostinitsa_${nameSlug}.html`);
-        urls.push(`https://101hotels.com/main/cities/${citySlug}/${nameSlug}.html`);
-        urls.push(`https://101hotels.com/main/cities/${citySlug}/${nameSlug}_hotel.html`);
-        urls.push(`https://101hotels.com/main/cities/${citySlug}/hotel_${nameSlug}.html`);
-    }
-    urls.push('https://101hotels.com/search?q=' + encodeURIComponent(q));
-    hotelSearchQueries(hotel).forEach(qq => urls.push('https://101hotels.com/search?q=' + encodeURIComponent(qq)));
-    const pages = await Promise.all(urls.map(u => fetchTextCors(u).then(html => ({ u, html })).catch(() => ({ u, html: null }))));
-    let html = pages.find(p => p.html && p.html.length > 1500 && /Стандарт|Люкс|номер|отел|hotel/i.test(p.html))?.html;
-    if (!html) return null;
-    if (/поиск|search/i.test(html.slice(0, 400))) {
-        const m = html.match(/\/main\/cities\/[^\s"'<>]+\.html/i);
-        if (m) {
-            const full = await fetchTextCors('https://101hotels.com' + (m[0].startsWith('http') ? '' : m[0]));
-            if (full) html = full;
-        }
-    }
-    return parseGenericHotelPage(html, '101hotels.com');
-}
 async function lookupYandexTravel(hotel) {
     const citySlug = translitSlug(hotel.city || '');
     let nameSlug = translitSlug(hotel.name || '').replace(/_?(hotel|otel|отель)_?/g, '_').replace(/^_|_$/g, '');
     const q = `${hotel.name || ''} ${hotel.city || ''}`.trim();
     const urls = [];
     if (citySlug && nameSlug) {
-        urls.push(`https://travel.yandex.ru/hotels/${citySlug}/${nameSlug}/?adults=2&checkinDate=${isoDate(nextDow(2))}&checkoutDate=${isoDate(addDays(nextDow(2), 1))}`);
+        urls.push(`https://travel.yandex.ru/hotels/${citySlug}/${nameSlug}/?adults=2&checkinDate=${isoDate(nextDow(2))}&checkoutDate=${isoDate(addDays(nextDow(2), 7))}`);
         urls.push(`https://travel.yandex.ru/hotels/${citySlug}/${nameSlug}/`);
     }
     urls.push('https://travel.yandex.ru/hotels/?q=' + encodeURIComponent(q));
@@ -3942,7 +3914,7 @@ async function lookupBnovoRates(html) {
     if (!id) return null;
     const loadPage = async (d) => {
         const d1 = isoDate(d);
-        const d2 = isoDate(addDays(d, 1));
+        const d2 = isoDate(addDays(d, 7));
         return fetchTextCors(`https://reservationsteps.ru/rooms/index/${id}?arrival=${d1}&departure=${d2}&adults=2`, 15000);
     };
     const parsePage = (html) => parseRatesFromUnknownJson(parseJsonLoose(html), 'сайт отеля') || parseGenericHotelPage(html, 'сайт отеля');
@@ -4090,83 +4062,10 @@ async function fetchWikiRooms(hotel) {
         return { totalRooms: parseInt(m[1], 10), categories: [], minPrice: null, breakfast: null, source: 'Википедия' };
     } catch { return null; }
 }
-async function lookupBooking(hotel) {
-    const q = `${hotel.name || ''} ${hotel.city || ''}`.trim();
-    if (!q) return null;
-    const d1 = isoDate(nextDow(2));
-    const d2 = isoDate(addDays(nextDow(2), 1));
-    const urls = [
-        `https://www.booking.com/searchresults.ru.html?ss=${encodeURIComponent(q)}&checkin=${d1}&checkout=${d2}&group_adults=2&no_rooms=1&selected_currency=RUB`,
-        `https://www.booking.com/searchresults.html?ss=${encodeURIComponent(q)}&selected_currency=RUB`
-    ];
-    for (const u of urls) {
-        const html = await fetchTextCors(u, 20000);
-        if (!html || html.length < 2500 || /captcha|challenge/i.test(html.slice(0, 500))) continue;
-        const facts = parseGenericHotelPage(html, 'Booking.com');
-        if (facts) return facts;
-    }
-    return null;
-}
-async function lookupTutu(hotel) {
-    const q = `${hotel.name || ''} ${hotel.city || ''}`.trim();
-    if (!q) return null;
-    const citySlug = translitSlug(hotel.city || '');
-    const nameSlug = translitSlug(hotel.name || '').replace(/_/g, '-');
-    const d1 = isoDate(nextDow(2));
-    const d2 = isoDate(addDays(nextDow(2), 1));
-    const urls = [];
-    if (citySlug && nameSlug) {
-        urls.push(`https://hotel.tutu.ru/geo/${citySlug}/hotel/${nameSlug}/`);
-        urls.push(`https://hotel.tutu.ru/geo/${citySlug}/hotel/${nameSlug}-hotel/`);
-        urls.push(`https://hotel.tutu.ru/geo/${citySlug}/hotel/${nameSlug}/?date=${d1}&date2=${d2}&adults=2`);
-    }
-    urls.push('https://hotel.tutu.ru/poisk/?q=' + encodeURIComponent(q));
-    const pages = await Promise.all(urls.map(u => fetchTextCors(u, 12000).then(html => ({ u, html })).catch(() => ({ u, html: null }))));
-    for (const { u, html } of pages) {
-        if (!html || html.length < 1500) continue;
-        const next = extractNextData(html);
-        const fromJson = next ? parseRatesFromUnknownJson(next, 'Tutu.ru') : null;
-        const fromPage = parseGenericHotelPage(html, 'Tutu.ru');
-        const facts = mergeFacts(fromJson, fromPage);
-        if (facts) return facts;
-        const href = html.match(/\/geo\/[a-z0-9-]+\/hotel\/[a-z0-9-]+\/?/i);
-        if (href && /\/poisk\//i.test(u)) {
-            const full = await fetchTextCors('https://hotel.tutu.ru' + href[0], 12000);
-            if (full) {
-                const f = mergeFacts(parseRatesFromUnknownJson(extractNextData(full), 'Tutu.ru'), parseGenericHotelPage(full, 'Tutu.ru'));
-                if (f) return f;
-            }
-        }
-    }
-    return null;
-}
-async function lookupSutochno(hotel) {
-    const q = `${hotel.name || ''} ${hotel.city || ''}`.trim();
-    if (!q) return null;
-    const html = await fetchTextCors('https://sutochno.ru/front/searchapp/search?term=' + encodeURIComponent(q), 15000);
-    if (!html) return parseGenericHotelPage(await fetchTextCors('https://sutochno.ru/poisk?q=' + encodeURIComponent(q), 15000), 'Sutochno.ru');
-    if (/^\s*[{\[]/.test(html)) {
-        const fromJson = parseRatesFromUnknownJson(parseJsonLoose(html), 'Sutochno.ru');
-        if (fromJson) return fromJson;
-    }
-    return parseGenericHotelPage(html, 'Sutochno.ru');
-}
-async function lookupTvil(hotel) {
-    const q = `${hotel.name || ''} ${hotel.city || ''}`.trim();
-    if (!q) return null;
-    const html = await fetchTextCors('https://tvil.ru/search/?q=' + encodeURIComponent(q), 15000);
-    return parseGenericHotelPage(html, 'Tvil.ru');
-}
-async function lookupBronevik(hotel) {
-    const q = `${hotel.name || ''} ${hotel.city || ''}`.trim();
-    if (!q) return null;
-    const html = await fetchTextCors('https://bronevik.com/search?q=' + encodeURIComponent(q), 15000);
-    return parseGenericHotelPage(html, 'Bronevik.com');
-}
 async function lookupYandexTravelExtra(hotel) {
     const q = `${hotel.name || ''} ${hotel.city || ''}`.trim();
     if (!q) return null;
-    const html = await fetchTextCors('https://travel.yandex.ru/hotels/search/?query=' + encodeURIComponent(q) + '&adults=2&checkinDate=' + isoDate(nextDow(2)) + '&checkoutDate=' + isoDate(addDays(nextDow(2), 1)), 15000);
+    const html = await fetchTextCors('https://travel.yandex.ru/hotels/search/?query=' + encodeURIComponent(q) + '&adults=2&checkinDate=' + isoDate(nextDow(2)) + '&checkoutDate=' + isoDate(addDays(nextDow(2), 7)), 15000);
     if (!html || /captcha|not a robot/i.test(html.slice(0, 800))) return null;
     return parseGenericHotelPage(html, 'Яндекс Путешествия');
 }
@@ -4763,62 +4662,19 @@ async function lookupOsmContacts(hotel) {
     } catch { return null; }
 }
 async function fetchLiveHotelFacts(hotel) {
-    let facts = null;
-    const otaPromise = settleWithTimeout(lookupOstrovok(hotel).catch(() => null), 52000, null);
-    const sitePromise = settleWithTimeout(lookupOfficialSite(hotel).catch(() => null), 32000, null);
-    const extraPromise = Promise.all([
-        lookupOsmContacts(hotel).catch(() => null),
-        settleWithTimeout(lookupPublicCatalogs(hotel).catch(() => null), 16000, null),
-        settleWithTimeout(lookup101Hotels(hotel).catch(() => null), 18000, null),
-        settleWithTimeout(fetchWikiRooms(hotel).catch(() => null), 10000, null)
-    ]);
-    const [siteFacts, otaMain, extra] = await Promise.all([sitePromise, otaPromise, extraPromise]);
-    (Array.isArray(extra) ? extra : []).forEach(p => {
-        facts = mergeFacts(facts, p);
-        applyProfileToHotel(hotel, p);
-    });
+    const siteFacts = await settleWithTimeout(lookupOfficialSite(hotel).catch(() => null), 32000, null);
+    let facts = siteFacts;
+    const complete = f => !!(f?.categories?.length && f.categories.every(c => c.weekday > 0 && c.weekend > 0) && f.totalRooms && f.phone && f.site);
+    if (!complete(facts)) {
+        const yandex = await settleWithTimeout(lookupYandexTravel(hotel).catch(() => null), 20000, null);
+        facts = mergeFacts(facts, yandex);
+    }
+    if (!complete(facts)) {
+        const ota = await settleWithTimeout(lookupOstrovok(hotel).catch(() => null), 52000, null);
+        facts = mergeFacts(facts, ota);
+    }
+    if (!facts) return null;
     applyProfileToHotel(hotel, facts);
-    if (otaMain) {
-        applyProfileToHotel(hotel, otaMain);
-        facts = mergeFacts(facts, otaMain);
-    }
-    if (siteFacts) {
-        applyProfileToHotel(hotel, siteFacts);
-        facts = mergeFacts(facts, siteFacts);
-    }
-    const officialNamed = (siteFacts?.categories || []).filter(c =>
-        c.name && !isOccupancyGroupLabel(c.name) && (c.roomTypeId || c.weekday || c.weekdayBf || c.weekend || c.weekendBf)
-    );
-    const officialPriced = officialNamed.filter(c => c.weekday || c.weekdayBf || c.weekend || c.weekendBf).length;
-    const officialReady = officialNamed.length >= 2 && officialPriced >= officialNamed.length;
-    const hasRates = (facts?.categories || []).some(c => c.weekday || c.weekdayBf || c.weekend || c.weekendBf);
-    if (!officialReady && !hasRates) {
-        const rest = await settleWithTimeout(Promise.all([
-            lookupYandexTravel(hotel).catch(() => null),
-            lookupYandexTravelExtra(hotel).catch(() => null),
-            lookupBooking(hotel).catch(() => null),
-            lookupTutu(hotel).catch(() => null),
-            lookupSutochno(hotel).catch(() => null),
-            lookupTvil(hotel).catch(() => null),
-            lookupBronevik(hotel).catch(() => null)
-        ]), 20000, []);
-        (Array.isArray(rest) ? rest : []).forEach(p => {
-            facts = mergeFacts(facts, p);
-            applyProfileToHotel(hotel, p);
-        });
-        applyProfileToHotel(hotel, facts);
-    }
-    facts = preferOfficialRoomCategories(facts, siteFacts);
-    const osmRooms = parseInt(hotel.rooms, 10);
-    if (!facts) facts = { totalRooms: null, categories: [], minPrice: null, breakfast: null, source: '' };
-    if (!facts.totalRooms && osmRooms > 0) {
-        facts.totalRooms = osmRooms;
-        facts.source = (facts.source ? facts.source + ', ' : '') + 'OpenStreetMap';
-    }
-    if (!facts.site && hotel.site && !looksLikeJunkSite(hotel.site)) facts.site = hotel.site;
-    allocateMissingRoomCounts(facts.categories || [], facts.totalRooms);
-    applyProfileToHotel(hotel, facts);
-    if (!facts.totalRooms && !facts.categories.length && !facts.minPrice && !facts.site && !facts.phone) return null;
     return facts;
 }
 function factsToBundle(hotel, facts) {
@@ -4957,7 +4813,7 @@ function loadLiveBundle(hotel) {
         if (parsed.empty || !parsed.categories || !Object.keys(parsed.categories).length) return null;
         if (looksLikeFakeCategories(parsed.categories)) return null;
         if (!bundleHasPublishedRates(parsed)) return null;
-        if (parsed.rateVersion !== 7) return null;
+        if (parsed.rateVersion !== 8) return null;
         if (Date.now() - (parsed.savedAt || 0) > 24 * 3600 * 1000) return null;
         return parsed;
     } catch { return null; }
@@ -4965,7 +4821,7 @@ function loadLiveBundle(hotel) {
 function saveLiveBundle(hotel, bundle) {
     try {
         if (!bundle || bundle.empty || looksLikeFakeCategories(bundle.categories) || !bundleHasPublishedRates(bundle)) return;
-        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 7, savedAt: Date.now() }));
+        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 8, savedAt: Date.now() }));
         savePriceBundle(hotel, bundle);
     } catch {}
 }
@@ -5810,7 +5666,6 @@ function renderHotels(hotels) {
     hotels.forEach((h, index) => {
         const isSelected = index === selectedHotelIndex;
         const yandexUrl = `https://travel.yandex.ru/hotels/?q=${encodeURIComponent(h.name + ' ' + h.address)}`;
-        const bookingUrl = `https://www.booking.com/searchresults.html?ss=${encodeURIComponent(h.name + ' ' + h.address)}`;
         const fsaYandex = fsaYandexUrl(h);
         const fsaGoogle = fsaGoogleUrl(h);
         const fsaGov = fsaGovPageUrl();
@@ -5854,9 +5709,6 @@ function renderHotels(hotels) {
                 <div class="actions">
                     <button type="button" class="select-hotel-btn" data-hotel-index="${index}" ${isSelected ? 'disabled' : ''}>${isSelected ? '✓ Этот объект выбран' : '✓ Выбрать этот объект'}</button>
                     <a href="${yandexUrl}" target="_blank">🔎 Яндекс.Путешествия</a>
-                    <a href="${bookingUrl}" target="_blank">🏨 Booking.com</a>
-                    <a href="https://www.tutu.ru/hotels/poisk/?q=${encodeURIComponent(h.name + ' ' + h.address)}" target="_blank">🏨 Tutu.ru</a>
-                    <a href="https://sutochno.ru/poisk?q=${encodeURIComponent(h.name + ' ' + h.address)}" target="_blank">🏨 Sutochno.ru</a>
                     <a href="https://ostrovok.ru/hotels/?q=${encodeURIComponent(h.name + ' ' + h.address)}" target="_blank">🏨 Ostrovok.ru</a>
                     <button type="button" class="btn btn-info btn-sm similar-btn" data-hotel-index="${index}">🔍 Подобрать аналоги</button>
                 </div>
