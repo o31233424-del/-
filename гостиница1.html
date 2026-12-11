@@ -3922,7 +3922,7 @@ async function lookupOfficialBookingEngine(html, origin) {
     const joined = String(html || '');
     let facts = null;
     if (/tlintegration|TL-INT-|ibe\.tlintegration|tl-booking/i.test(joined)) {
-        facts = await settleWithTimeout(lookupTravelLineRates(joined).catch(() => null), 28000, null);
+        facts = await settleWithTimeout(lookupTravelLineRates(joined).catch(() => null), 55000, null);
     }
     if (!facts || !(facts.categories || []).some(c => c.weekday || c.weekdayBf)) {
         if (/bnovo|reservationsteps/i.test(joined)) {
@@ -4009,7 +4009,8 @@ async function lookupOfficialSite(hotel) {
         }
     }
     // Undated rack rates are metadata, not confirmed double occupancy quotes.
-    if (facts) clearUnverifiedPrices(facts);
+    // Preserve published official room tariffs as a fallback.
+    if (facts) facts.officialPublishedFallback = true;
     const booked = await lookupOfficialBookingEngine(allHtml, origin).catch(() => null);
     if (booked) {
         if (!facts) facts = { totalRooms: null, categories: [], minPrice: null, breakfast: null, source: 'сайт отеля', site: origin };
@@ -4017,7 +4018,7 @@ async function lookupOfficialSite(hotel) {
         if (booked.breakfast) facts.breakfast = facts.breakfast || booked.breakfast;
     }
     if (facts) {
-        // Do not import undated advertised prices.
+        attachRackRatesFromHtml(facts, allHtml);
 
         facts.site = origin;
         facts.pageUrl = origin + '/rooms';
@@ -4652,7 +4653,7 @@ function clearUnverifiedPrices(facts) {
     return facts;
 }
 async function fetchLiveHotelFacts(hotel) {
-    const siteFacts = await settleWithTimeout(lookupOfficialSite(hotel).catch(() => null), 32000, null);
+    const siteFacts = await settleWithTimeout(lookupOfficialSite(hotel).catch(() => null), 90000, null);
     let facts = siteFacts;
     const complete = f => !!(f?.categories?.length && f.categories.every(c => c.weekday > 0 && c.weekend > 0) && f.totalRooms && f.phone && f.site);
     if (!complete(facts)) {
@@ -4803,7 +4804,7 @@ function loadLiveBundle(hotel) {
         if (parsed.empty || !parsed.categories || !Object.keys(parsed.categories).length) return null;
         if (looksLikeFakeCategories(parsed.categories)) return null;
         if (!bundleHasPublishedRates(parsed)) return null;
-        if (parsed.rateVersion !== 10) return null;
+        if (parsed.rateVersion !== 11) return null;
         if (Date.now() - (parsed.savedAt || 0) > 24 * 3600 * 1000) return null;
         return parsed;
     } catch { return null; }
@@ -4811,7 +4812,7 @@ function loadLiveBundle(hotel) {
 function saveLiveBundle(hotel, bundle) {
     try {
         if (!bundle || bundle.empty || looksLikeFakeCategories(bundle.categories) || !bundleHasPublishedRates(bundle)) return;
-        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 10, savedAt: Date.now() }));
+        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 11, savedAt: Date.now() }));
         savePriceBundle(hotel, bundle);
     } catch {}
 }
@@ -6289,7 +6290,7 @@ function showPriceTableForHotel(hotel, opts = {}) {
             <tr><td>ADR за год</td><td>${formatAdrNumber(hotelAdrYear, !hotelAdrYear)}</td></tr>
             <tr class="adr-kpi-net"><td>ADR без НДС, без завтрака, с кор-кой от стойки</td><td>${formatAdrNumber(hotelAdrNet, !hotelAdrNet)}</td></tr>
         </table>`;
-        html += `<h3>Проживание: 7 ночей, 2 взрослых</h3><table class="compact-price-table"><thead><tr><th>Категория</th><th>Средняя за ночь без питания</th><th>7 ночей без питания</th><th>Питание за 7 ночей (оценка)</th></tr></thead><tbody>${summary.rows.map(r => `<tr><td>${escapeHtml(r.name)}</td><td>${formatPriceCell(r.avgWithout, r.noWithout)}</td><td>${formatPriceCell(r.avgWithout * 7, r.noWithout)}</td><td>${formatPriceCell((r.avgWith - r.avgWithout) * 7, r.noWithout || r.noWith || !(r.avgWith > r.avgWithout))}</td></tr>`).join('')}</tbody></table>`;
+        html += `<h3>Проживание: 7 ночей, 2 взрослых</h3><p>При отсутствии доступного тарифа бронирования используются опубликованные цены официального сайта; итог за 7 ночей является ориентировочным, условия питания и размещения требуют подтверждения.</p><table class="compact-price-table"><thead><tr><th>Категория</th><th>Средняя за ночь без питания</th><th>7 ночей без питания</th><th>Питание за 7 ночей (оценка)</th></tr></thead><tbody>${summary.rows.map(r => `<tr><td>${escapeHtml(r.name)}</td><td>${formatPriceCell(r.avgWithout, r.noWithout)}</td><td>${formatPriceCell(r.avgWithout * 7, r.noWithout)}</td><td>${formatPriceCell((r.avgWith - r.avgWithout) * 7, r.noWithout || r.noWith || !(r.avgWith > r.avgWithout))}</td></tr>`).join('')}</tbody></table>`;
         html += `<div class="analog-meta">Только опубликованные данные. Источник: ${escapeHtml(bundle.source || 'открытые данные')}. Категории и число номеров — из карточки объекта. Если цена категории не опубликована, в ячейке «—».${bundle.roomTypes?.length ? ' Типы номеров: ' + escapeHtml(bundle.roomTypes.join('; ')) + '.' : ''} Календарь дней: ${year} г. (${yearDays} дн.).</div>`;
         html += `<div class="breakfast-edit">
             <label for="breakfastSurchargeInput">Стоимость завтрака, ₽/номер:</label>
