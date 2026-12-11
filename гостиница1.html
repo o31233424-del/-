@@ -2161,7 +2161,7 @@ function attachRackRatesFromHtml(facts, html) {
 function roomRateFromBreakfast(bf, breakfast) {
     if (!(bf > 0)) return 0;
     if (breakfast > 0) return Math.max(0, Math.round(bf - breakfast));
-    return Math.round(bf);
+    return 0;
 }
 function nthWeekdayOfMonth(year, month, dow, n) {
     const d = new Date(year, month, 1, 12, 0, 0, 0);
@@ -3264,16 +3264,16 @@ function ostrovokRateHasBreakfast(r) {
         || (r.meal_data?.meals || src.meal_data?.meals || []).some(m => m.has_breakfast)
         || (r.features || []).some(f => /breakfast/i.test(f.code || f));
 }
-function parseOstrovokHpRates(data, occupancy) {
+function parseOstrovokHpRates(data, occupancy, nights = 7) {
     return collectOstrovokRateNodes(data).map(r => {
         const name = ostrovokRateName(r);
         const pts = r.payment_options?.payment_types || [];
         let price = null;
         pts.forEach(pt => {
-            const p = parseMoney(pt.show_amount || pt.average_show_price_per_day || pt.amount);
+            const p = parseMoney(pt.average_show_price_per_day) || (parseMoney(pt.show_amount || pt.amount) / nights);
             if (p && (!price || p < price)) price = p;
         });
-        if (!price) price = parseMoney(r.amount);
+        if (!price) price = parseMoney(r.amount) / nights;
         return { name, price, breakfast: ostrovokRateHasBreakfast(r), occupancy: occupancy || 0 };
     }).filter(r => r.name && r.price);
 }
@@ -3292,14 +3292,10 @@ async function fetchOstrovokHpRates(hit, arrival, departure, adults = 2) {
     };
     const url = 'https://ostrovok.ru/hotel/search/v1/site/hp/search?body=' + encodeURIComponent(JSON.stringify(body));
     const data = await fetchJsonCors(url, 25000);
-    return parseOstrovokHpRates(data, Number(adults) || 2);
+    return parseOstrovokHpRates(data, Number(adults) || 2, Math.max(1, Math.round((departure - arrival) / 86400000)));
 }
 async function fetchOstrovokAllRates(hit, arrival, departure) {
-    const [two, one] = await Promise.all([
-        fetchOstrovokHpRates(hit, arrival, departure, 2).catch(() => []),
-        fetchOstrovokHpRates(hit, arrival, departure, 1).catch(() => [])
-    ]);
-    return [...(two || []), ...(one || [])];
+    return fetchOstrovokHpRates(hit, arrival, departure, 2).catch(() => []);
 }
 function preferredRateOccupancy(name) {
     return /одномест|single|1[\s-]*мест/i.test(name || '') ? 1 : 2;
@@ -3514,9 +3510,9 @@ async function lookupOstrovok(hotel) {
     const we = nextDow(6);
     const [page, wdRates, weRates, datedPage] = await Promise.all([
         fetchTextCors(pageUrl, 22000).catch(() => null),
-        fetchOstrovokAllRates(hit, wd, addDays(wd, 1)).catch(() => []),
-        fetchOstrovokAllRates(hit, we, addDays(we, 1)).catch(() => []),
-        fetchTextCors(pageUrl + '?dates=' + ostrovokDate(wd) + '-' + ostrovokDate(addDays(wd, 1)) + '&guests=2', 20000).catch(() => null)
+        fetchOstrovokAllRates(hit, wd, addDays(wd, 7)).catch(() => []),
+        fetchOstrovokAllRates(hit, we, addDays(we, 7)).catch(() => []),
+        fetchTextCors(pageUrl + '?dates=' + ostrovokDate(wd) + '-' + ostrovokDate(addDays(wd, 7)) + '&guests=2', 20000).catch(() => null)
     ]);
     const facts = parseOstrovokFacts(page) || parseOstrovokFacts(datedPage) || { totalRooms: null, categories: [], minPrice: null, breakfast: null, source: 'Ostrovok.ru', roomTypes: [] };
     facts.pageUrl = pageUrl;
@@ -3731,7 +3727,7 @@ function applyTravelLineStays(slots, payload, ratePlans, field, fillOnly, adults
         const rt = (stay.room_types || [])[0];
         const code = String(rt?.code || '');
         if (!code) return;
-        const price = pickTravelLineStayPrice(stay);
+        const price = pickTravelLineStayPrice(stay) / 7;
         if (!price) return;
         const rpCode = String((stay.rate_plans || [])[0]?.code || '');
         const planName = ratePlans[rpCode] || '';
@@ -3839,7 +3835,7 @@ async function lookupTravelLineRates(html) {
     });
     const useHosts = infoGot && infoGot.host ? [infoGot.host, ...hosts.filter(h => h !== infoGot.host)] : hosts;
     const loadAvail = async (date, adults) => {
-        const d2 = addDays(date, 1);
+        const d2 = addDays(date, 7);
         const path = '/ApiWebDistribution/BookingForm/hotel_availability'
             + '?criterions[0].hotels[0].code=' + encodeURIComponent(hotelCode)
             + '&criterions[0].dates=' + encodeURIComponent(isoDate(date) + ';' + isoDate(d2))
@@ -3852,9 +3848,7 @@ async function lookupTravelLineRates(html) {
     const we = nextDow(6);
     const packs = await Promise.all([
         loadAvail(wd, 2),
-        loadAvail(we, 2),
-        loadAvail(wd, 1),
-        loadAvail(we, 1)
+        loadAvail(we, 2)
     ]);
     const slots = {};
     Object.keys(names).forEach(code => { slots[code] = { roomTypeId: code, name: names[code], weekday: null, weekend: null, weekdayBf: null, weekendBf: null, monthPrices: {} }; });
@@ -3899,8 +3893,7 @@ async function lookupTravelLineRates(html) {
             extra.forEach((pack, i) => applyTravelLineStays(slots, pack, ratePlans, fields[i], true, 2, months[i]));
         }
     }
-    applyTravelLineStays(slots, packs[2], ratePlans, 'weekday', true, 1, monthNames[wd.getMonth()]);
-    applyTravelLineStays(slots, packs[3], ratePlans, 'weekend', true, 1, monthNames[we.getMonth()]);
+
     const monthReady = (c, m) => {
         const mp = c.monthPrices && c.monthPrices[m];
         return !!(mp && (mp.weekday || mp.weekdayBf || mp.weekend || mp.weekendBf));
@@ -4964,6 +4957,7 @@ function loadLiveBundle(hotel) {
         if (parsed.empty || !parsed.categories || !Object.keys(parsed.categories).length) return null;
         if (looksLikeFakeCategories(parsed.categories)) return null;
         if (!bundleHasPublishedRates(parsed)) return null;
+        if (parsed.rateVersion !== 7) return null;
         if (Date.now() - (parsed.savedAt || 0) > 24 * 3600 * 1000) return null;
         return parsed;
     } catch { return null; }
@@ -4971,7 +4965,7 @@ function loadLiveBundle(hotel) {
 function saveLiveBundle(hotel, bundle) {
     try {
         if (!bundle || bundle.empty || looksLikeFakeCategories(bundle.categories) || !bundleHasPublishedRates(bundle)) return;
-        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, savedAt: Date.now() }));
+        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 7, savedAt: Date.now() }));
         savePriceBundle(hotel, bundle);
     } catch {}
 }
@@ -5046,7 +5040,8 @@ function summarizePriceModel(bundle) {
             sumWe += (avgWe || avgWd) * w;
             weightRooms += w;
         } else if (wdBf > 0) {
-            const roomOnly = bundle.breakfastSurcharge ? Math.max(0, wdBf - bundle.breakfastSurcharge) : wdBf;
+            const roomOnly = bundle.breakfastSurcharge ? Math.max(0, wdBf - bundle.breakfastSurcharge) : 0;
+            if (!roomOnly) return;
             sumWd += roomOnly * w;
             sumWe += (bundle.breakfastSurcharge ? Math.max(0, weBf - bundle.breakfastSurcharge) : weBf) * w;
             weightRooms += w;
@@ -6452,7 +6447,7 @@ function showPriceTableForHotel(hotel, opts = {}) {
             <tr><td>ADR за год</td><td>${formatAdrNumber(hotelAdrYear, !hotelAdrYear)}</td></tr>
             <tr class="adr-kpi-net"><td>ADR без НДС, без завтрака, с кор-кой от стойки</td><td>${formatAdrNumber(hotelAdrNet, !hotelAdrNet)}</td></tr>
         </table>`;
-        html += renderCompactPriceTable(summary);
+        html += `<h3>Проживание: 7 ночей, 2 взрослых</h3><table class="compact-price-table"><thead><tr><th>Категория</th><th>Средняя за ночь без питания</th><th>7 ночей без питания</th><th>Питание за 7 ночей (оценка)</th></tr></thead><tbody>${summary.rows.map(r => `<tr><td>${escapeHtml(r.name)}</td><td>${formatPriceCell(r.avgWithout, r.noWithout)}</td><td>${formatPriceCell(r.avgWithout * 7, r.noWithout)}</td><td>${formatPriceCell(breakfastSurcharge * 7, !breakfastSurcharge)}</td></tr>`).join('')}</tbody></table>`;
         html += `<div class="analog-meta">Только опубликованные данные. Источник: ${escapeHtml(bundle.source || 'открытые данные')}. Категории и число номеров — из карточки объекта. Если цена категории не опубликована, в ячейке «—».${bundle.roomTypes?.length ? ' Типы номеров: ' + escapeHtml(bundle.roomTypes.join('; ')) + '.' : ''} Календарь дней: ${year} г. (${yearDays} дн.).</div>`;
         html += `<div class="breakfast-edit">
             <label for="breakfastSurchargeInput">Стоимость завтрака, ₽/номер:</label>
