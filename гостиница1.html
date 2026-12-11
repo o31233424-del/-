@@ -4804,7 +4804,7 @@ function loadLiveBundle(hotel) {
         if (parsed.empty || !parsed.categories || !Object.keys(parsed.categories).length) return null;
         if (looksLikeFakeCategories(parsed.categories)) return null;
         if (!bundleHasPublishedRates(parsed)) return null;
-        if (parsed.rateVersion !== 11) return null;
+        if (parsed.rateVersion !== 12) return null;
         if (Date.now() - (parsed.savedAt || 0) > 24 * 3600 * 1000) return null;
         return parsed;
     } catch { return null; }
@@ -4812,7 +4812,7 @@ function loadLiveBundle(hotel) {
 function saveLiveBundle(hotel, bundle) {
     try {
         if (!bundle || bundle.empty || looksLikeFakeCategories(bundle.categories) || !bundleHasPublishedRates(bundle)) return;
-        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 11, savedAt: Date.now() }));
+        localStorage.setItem(LIVE_PRICE_PREFIX + hotel.name, JSON.stringify({ ...bundle, rateVersion: 12, savedAt: Date.now() }));
         savePriceBundle(hotel, bundle);
     } catch {}
 }
@@ -4924,51 +4924,13 @@ function renderAvgCards(summary) {
     </div>`;
 }
 function renderCompactPriceTable(summary) {
-    if (!summary?.rows?.length) {
-        return '<div class="error">Нет опубликованных категорий номеров и стоимостей.</div>';
-    }
-    let html = `<table class="compact-price-table">
-        <thead>
-            <tr>
-                <th>Категория номера</th>
-                <th>Кол-во</th>
-                <th>Будни без завтрака</th>
-                <th>Будни с завтраком</th>
-                <th>Выходные без завтрака</th>
-                <th>Выходные с завтраком</th>
-            </tr>
-        </thead><tbody>`;
+    if (!summary?.rows?.length) return '<div class="error">Нет опубликованных категорий номеров и стоимостей.</div>';
+    let html = '<p>7 ночей, 2 взрослых. Опубликованные цены без подтверждения условий — ориентировочные.</p><table class="compact-price-table"><thead><tr><th>Категория номера</th><th>Кол-во</th><th>Средняя за ночь без питания</th><th>За 7 ночей без питания</th><th>Доплата за питание за 7 ночей (оценка)</th></tr></thead><tbody>';
     summary.rows.forEach(r => {
-        html += `<tr>
-            <td>${escapeHtml(r.name)}</td>
-            <td>${Number(r.rooms) > 0 ? r.rooms : '—'}</td>
-            <td>${formatPriceCell(r.weekday, r.noWithout || r.noPrice)}</td>
-            <td>${formatPriceCell(r.weekdayBf, r.noWith)}</td>
-            <td>${formatPriceCell(r.weekend, r.noWithout || r.noPrice)}</td>
-            <td>${formatPriceCell(r.weekendBf, r.noWith)}</td>
-        </tr>`;
+        const meal = r.avgWith - r.avgWithout;
+        html += `<tr><td>${escapeHtml(r.name)}</td><td>${r.rooms || '—'}</td><td>${formatPriceCell(r.avgWithout, r.noWithout)}</td><td>${formatPriceCell(r.avgWithout * 7, r.noWithout)}</td><td>${formatPriceCell(meal * 7, r.noWithout || r.noWith || !(meal > 0))}</td></tr>`;
     });
-    html += `</tbody><tfoot>
-        <tr>
-            <td>Итого номеров</td>
-            <td>${summary.totalRooms || '—'}</td>
-            <td colspan="4"></td>
-        </tr>
-        <tr>
-            <td>Средняя (взвешенная)</td>
-            <td>${summary.totalRooms || '—'}</td>
-            <td>${formatPriceCell(summary.avgWeekday)}</td>
-            <td>${formatPriceCell(summary.avgWeekdayBf)}</td>
-            <td>${formatPriceCell(summary.avgWeekend)}</td>
-            <td>${formatPriceCell(summary.avgWeekendBf)}</td>
-        </tr>
-        <tr>
-            <td colspan="2">Средняя стоимость номера</td>
-            <td colspan="2">без завтрака: ${formatPriceCell(summary.avgWithout)}</td>
-            <td colspan="2">с завтраком: ${formatPriceCell(summary.avgWith)}</td>
-        </tr>
-    </tfoot></table>`;
-    return html;
+    return html + `</tbody><tfoot><tr><td>Средняя (взвешенная)</td><td>${summary.totalRooms || '—'}</td><td>${formatPriceCell(summary.avgWithout, !summary.avgWithout)}</td><td>${formatPriceCell(summary.avgWithout * 7, !summary.avgWithout)}</td><td>—</td></tr></tfoot></table>`;
 }
 
 async function fetchNominatimJson(url, ms = 12000) {
