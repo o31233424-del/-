@@ -5360,62 +5360,73 @@ function isSameHotel(a, b) {
     return !!(na === nb && sameCity);
 }
 
-function pickSimilarHotels(current, candidates, topN = 3) {
-    const currentCity = normText(current.city);
-    const currentRegion = normText(current.region);
-    const starsC = hotelStars(current);
-    const unique = [];
-    candidates.forEach(h => {
-        if (!h || !h.name) return;
-        if (isSameHotel(current, h)) return;
-        if (unique.some(p => isSameHotel(p, h))) return;
-        const d = (current.lat && h.lat) ? haversineKm(current.lat, current.lon, h.lat, h.lon) : 99;
-        h._distanceKm = d;
-        const hCity = normText(h.city);
-        const hRegion = normText(h.region);
-        const sameCity = currentCity && (hCity === currentCity || hCity.includes(currentCity) || currentCity.includes(hCity) || hotelMatchesCity(h, current.city));
-        const sameRegion = currentRegion && hRegion && (hRegion === currentRegion || hRegion.includes(currentRegion) || currentRegion.includes(hRegion));
-        const near = Number.isFinite(d) && d <= 18;
-        if (currentCity) {
-            if (!sameCity && !near) return;
-        } else if (!sameCity && !sameRegion && d > 35) return;
-        if (!sameCity && !sameRegion && !currentCity && d > 20) return;
-        h._sameCity = !!(sameCity || near);
-        h._starDiff = starsC && hotelStars(h) ? Math.abs(hotelStars(h) - starsC) : (starsC ? 3 : 1);
-        unique.push(h);
-    });
-    unique.sort((a, b) => {
-        const sa = hotelStars(a), sb = hotelStars(b);
-        const exactA = starsC && sa === starsC ? 0 : 1;
-        const exactB = starsC && sb === starsC ? 0 : 1;
-        if (exactA !== exactB) return exactA - exactB;
-        const da = starsC ? (sa ? Math.abs(sa - starsC) : 2.6) : (sa ? 0 : 1);
-        const db = starsC ? (sb ? Math.abs(sb - starsC) : 2.6) : (sb ? 0 : 1);
-        if (da !== db) return da - db;
-        if (a._sameCity !== b._sameCity) return a._sameCity ? -1 : 1;
-        const typeDiff = typePenalty(current.type, a.type) - typePenalty(current.type, b.type);
-        if (typeDiff) return typeDiff;
-        return (a._distanceKm || 99) - (b._distanceKm || 99);
-    });
-    return unique.filter(h => !isSameHotel(current, h)).slice(0, topN);
+// Strict comparison: unknown characteristics are not treated as matches.
+function analogNumber(v) {
+    const n = Number(String(v ?? '').trim().replace(/\s/g,'').replace(/,/g,'.').replace(/(?:м²|м2|m²|m2)$/i,''));
+    return Number.isFinite(n) && n > 0 ? n : 0;
 }
-
+function analogProfile(h) {
+    const t=h.tags || {};
+    const keys=['restaurant','swimming_pool','spa','sauna','fitness_centre','conference_room','parking'];
+    const amenities=keys.map(k=>/^(yes|true|1)$/i.test(String(t[k]??''))?1:/^(no|false|0)$/i.test(String(t[k]??''))?0:null);
+    return {area:analogNumber(h.totalArea || t['building:floor_area'] || t['floor_area']),rooms:analogNumber(h.rooms || t.rooms),stars:hotelStars(h),amenities};
+}
+function analogGeo(a,b,k) {
+    const x=foldAddr(a[k]||''),y=foldAddr(b[k]||'');
+    return !!(x && y && x===y);
+}
+function pickSimilarHotels(current, candidates, topN = 3) {
+    const p=analogProfile(current), unique=[];
+    if(!p.area || !p.rooms || !p.stars || !p.amenities.some(v=>v!==null)) return [];
+    for(const h of candidates) {
+        if(!h?.name || isSameHotel(current,h) || unique.some(x=>isSameHotel(x,h))) continue;
+        const city=analogGeo(current,h,'city'), region=analogGeo(current,h,'region');
+        if(!city && !region) continue;
+        if(normalizeHotelType(current.type)!==normalizeHotelType(h.type)) continue;
+        const q=analogProfile(h);
+        if(!q.area || !q.rooms || q.stars!==p.stars) continue;
+        const area=Math.abs(q.area/p.area-1), rooms=Math.abs(q.rooms/p.rooms-1);
+        if(area>0.30 || rooms>0.30) continue;
+        const known=p.amenities.map((v,i)=>v!==null?i:-1).filter(i=>i>=0);
+        if(known.some(i=>q.amenities[i]!==p.amenities[i])) continue;
+        h._sameCity=city; h._analogScore=area+rooms;
+        h._distanceKm=(current.lat && h.lat)?haversineKm(current.lat,current.lon,h.lat,h.lon):Infinity;
+        unique.push(h);
+    }
+    return unique.sort((a,b)=>Number(b._sameCity)-Number(a._sameCity)||a._analogScore-b._analogScore||a._distanceKm-b._distanceKm).slice(0,topN);
+}
+async function fetchAnalogAdministrativeArea(hotel, field) {
+    const name=hotel[field]; if(!name)return [];
+    const params=new URLSearchParams({q:field==='city'?[name,hotel.region].filter(Boolean).join(', '):name,countrycodes:'ru',format:'json',limit:'5',addressdetails:'1'});
+    try {
+        const places=await fetchNominatimJson('https://nominatim.openstreetmap.org/search?'+params,10000);
+        const place=places?.find(p=>p.osm_type==='relation' && (p.class==='boundary'||p.category==='boundary'));
+        if(!place || !Number.isSafeInteger(Number(place.osm_id)))return [];
+        const areaId=3600000000+Number(place.osm_id);
+        const query=`[out:json][timeout:25];area(${areaId})->.a;nwr["tourism"~"^(hotel|guest_house|hostel|motel|apartment)$"](area.a);out center tags;`;
+        for(const endpoint of OVERPASS_ENDPOINTS){
+            try{
+                const raw=await fetchTextCors(endpoint+'?data='+encodeURIComponent(query),30000);
+                const data=raw?(parseJsonLoose(raw)||JSON.parse(raw)):null;
+                if(!Array.isArray(data?.elements))continue;
+                return data.elements.map(el=>{
+                    const h=mapOverpassHotel(el,{});
+                    h.region=hotel.region||h.region;
+                    if(field==='city')h.city=name;
+                    return h;
+                }).filter(h=>h.name);
+            }catch{}
+        }
+    }catch{}
+    return [];
+}
 async function findSimilarHotelsNearby(currentHotel, topN = 3) {
-    const stars = hotelStars(currentHotel);
-    let candidates = [];
-    if (stars) candidates = await fetchNearbyHotelsOverpass(currentHotel, { sameStars: stars });
-    let picked = pickSimilarHotels(currentHotel, candidates, topN);
-    if (picked.length < topN) {
-        const more = await fetchNearbyHotelsOverpass(currentHotel);
-        candidates = candidates.concat(more);
-        picked = pickSimilarHotels(currentHotel, candidates, topN);
-    }
-    if (picked.length < topN) {
-        const extra = await fetchSimilarViaNominatim(currentHotel);
-        candidates = candidates.concat(extra);
-        picked = pickSimilarHotels(currentHotel, candidates, topN);
-    }
-    return picked.filter(h => !isSameHotel(h, currentHotel)).slice(0, topN);
+    const p=analogProfile(currentHotel);
+    if(!p.area||!p.rooms||!p.stars||!p.amenities.some(v=>v!==null))return [];
+    const city=await fetchAnalogAdministrativeArea(currentHotel,'city');
+    const picked=pickSimilarHotels(currentHotel,city,topN);
+    if(picked.length)return picked;
+    return pickSimilarHotels(currentHotel,await fetchAnalogAdministrativeArea(currentHotel,'region'),topN);
 }
 
 function findSimilarHotels(currentHotel, allHotels, topN = 3) {
@@ -5504,11 +5515,11 @@ async function enrichSearchWithAnalogsAndPrices(results, chosen) {
     }
     if (analogsSection) {
         const place = [primary.city, primary.region].filter(Boolean).join(', ') || 'том же городе / области';
-        analogsSection.innerHTML = `<div class="analogs-heading">🏨 Аналогичные объекты по звёздности (${escapeHtml(place)})</div>
-            <div style="padding:12px;"><span class="loader"></span> Ищем 3 похожих объекта той же категории...</div>`;
+        analogsSection.innerHTML = `<div class="analogs-heading">🏨 Аналогичные объекты по площади, номерному фонду, инфраструктуре и категории (${escapeHtml(place)})</div>
+            <div style="padding:12px;"><span class="loader"></span> Ищем сопоставимые объекты сначала в городе, затем в регионе...</div>`;
     }
 
-    const similarPromise = settleWithTimeout(findSimilarHotelsNearby(primary, 3).catch(() => []), 28000, []);
+    
     const bundle = await resolvePriceBundle(primary);
     if (runId !== enrichRunId) return;
     if (!bundle.empty) savePriceBundle(primary, bundle);
@@ -5530,22 +5541,16 @@ async function enrichSearchWithAnalogsAndPrices(results, chosen) {
 
     let similar = [];
     try {
-        similar = (await similarPromise).filter(h => !isSameHotel(h, primary));
-        if (similar.length < 3) {
-            pickSimilarHotels(primary, list, 3).forEach(h => {
-                if (similar.length >= 3 || isSameHotel(h, primary) || similar.some(s => isSameHotel(s, h))) return;
-                similar.push(h);
-            });
-        }
+        similar = (await settleWithTimeout(findSimilarHotelsNearby(primary, 3), 90000, [])).filter(h => !isSameHotel(h, primary));
         similar = similar.filter(h => !isSameHotel(h, primary)).slice(0, 3);
     } catch (e) {
-        similar = pickSimilarHotels(primary, list, 3).filter(h => !isSameHotel(h, primary)).slice(0, 3);
+        similar = [];
     }
     if (runId !== enrichRunId) return;
     if (!analogsSection) return;
     if (!similar.length) {
-        analogsSection.innerHTML = `<div class="analogs-heading">🏨 Аналогичные объекты по звёздности</div>
-            <div class="error">Не удалось найти 3 аналога в этом городе или области.</div>`;
+        analogsSection.innerHTML = `<div class="analogs-heading">🏨 Аналогичные объекты по площади, номерному фонду, инфраструктуре и категории</div>
+            <div class="error">Не найдено подтверждённых аналогов. Для сравнения необходимы сведения о площади, номерном фонде, категории и инфраструктуре.</div>`;
         return;
     }
 
@@ -5566,7 +5571,7 @@ async function enrichSearchWithAnalogsAndPrices(results, chosen) {
             isMain: false
         }))
     );
-    let html = `<div class="analogs-heading">🏨 Аналогичные объекты по звёздности (${escapeHtml(primary.city || primary.region || 'регион')})</div>
+    let html = `<div class="analogs-heading">🏨 Аналогичные объекты по площади, номерному фонду, инфраструктуре и категории (${escapeHtml(primary.city || primary.region || 'регион')})</div>
         <div class="search-prices-heading">📋 Сравнение найденного объекта и аналогов</div>
         <p class="analog-meta">Цены и категории аналогов — в таблице. Подробный прайс выбранного объекта — на вкладке «Цены».</p>
         <table class="compact-price-table">
